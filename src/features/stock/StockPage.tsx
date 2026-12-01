@@ -22,11 +22,12 @@ import {
   RotateCcw,
   SlidersHorizontal,
   Tag,
+  MapPin,
 } from 'lucide-react';
 
 export const StockPage: React.FC = () => {
   const { user } = useAuth();
-  const { activeCompanyId, isAllCompanies } = useCompany();
+  const { activeCompanyId, isAllCompanies, companies } = useCompany();
   const isAdmin = user?.role === 'admin' || user?.role === 'manager';
   const { toast } = useToast();
 
@@ -41,7 +42,14 @@ export const StockPage: React.FC = () => {
   const [searchQuery, setSearchQuery] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('all');
   const [brandFilter, setBrandFilter] = useState('all');
+  const [locationFilter, setLocationFilter] = useState('all');
   const [stockStatusFilter, setStockStatusFilter] = useState<'all' | 'in_stock' | 'low_stock' | 'out_of_stock'>('all');
+
+  const companyNameMap = useMemo(() => {
+    const map = new Map<string, string>();
+    companies.forEach((c) => map.set(c.id, c.name));
+    return map;
+  }, [companies]);
 
   // Ledger Filter
   const [movementTypeFilter, setMovementTypeFilter] = useState<string>('all');
@@ -85,15 +93,20 @@ export const StockPage: React.FC = () => {
     };
   }, []);
 
-  // Company scoped products
+  // Company scoped products (respecting explicit locationFilter if chosen)
   const companyProducts = useMemo(() => {
+    if (locationFilter !== 'all') {
+      return products.filter(
+        (p) => p.company_id === locationFilter || (!p.company_id && locationFilter === DEFAULT_COMPANY_ID)
+      );
+    }
     return products.filter(
       (p) =>
         isAllCompanies ||
         p.company_id === activeCompanyId ||
         (!p.company_id && activeCompanyId === DEFAULT_COMPANY_ID)
     );
-  }, [products, isAllCompanies, activeCompanyId]);
+  }, [products, isAllCompanies, activeCompanyId, locationFilter]);
 
   // Company scoped movements
   const companyMovements = useMemo(() => {
@@ -358,6 +371,19 @@ export const StockPage: React.FC = () => {
               </Select>
 
               <Select
+                value={locationFilter}
+                onChange={(e) => setLocationFilter(e.target.value)}
+                className="text-xs min-h-[38px]"
+              >
+                <option value="all">All Stock Locations</option>
+                {companies.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}{c.city ? ` (${c.city})` : ''}
+                  </option>
+                ))}
+              </Select>
+
+              <Select
                 value={categoryFilter}
                 onChange={(e) => setCategoryFilter(e.target.value)}
                 className="text-xs min-h-[38px]"
@@ -370,13 +396,14 @@ export const StockPage: React.FC = () => {
                 ))}
               </Select>
 
-              {(searchQuery || categoryFilter !== 'all' || brandFilter !== 'all' || stockStatusFilter !== 'all') && (
+              {(searchQuery || categoryFilter !== 'all' || brandFilter !== 'all' || locationFilter !== 'all' || stockStatusFilter !== 'all') && (
                 <button
                   type="button"
                   onClick={() => {
                     setSearchQuery('');
                     setCategoryFilter('all');
                     setBrandFilter('all');
+                    setLocationFilter('all');
                     setStockStatusFilter('all');
                   }}
                   className="text-danger hover:underline text-xs font-semibold px-2 flex items-center gap-1"
@@ -401,6 +428,7 @@ export const StockPage: React.FC = () => {
                   <TableHead>Product Name</TableHead>
                   <TableHead>Brand</TableHead>
                   <TableHead>Category</TableHead>
+                  <TableHead>Stock Location</TableHead>
                   <TableHead className="text-right">Retail (₹)</TableHead>
                   <TableHead className="text-right">Wholesale (₹)</TableHead>
                   <TableHead className="text-right">Current Stock</TableHead>
@@ -425,6 +453,12 @@ export const StockPage: React.FC = () => {
                         </span>
                       </TableCell>
                       <TableCell className="text-text-muted text-xs">{p.category}</TableCell>
+                      <TableCell>
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-semibold bg-surface border border-border text-text">
+                          <MapPin size={10} className="text-accent shrink-0" />
+                          {companyNameMap.get(p.company_id || DEFAULT_COMPANY_ID) || 'VNA TRADERS'}
+                        </span>
+                      </TableCell>
                       <TableCell className="text-right font-mono font-medium">{formatINR(p.price)}</TableCell>
                       <TableCell className="text-right font-mono font-medium text-accent">
                         {p.wholesale_price && p.wholesale_price > 0 ? (

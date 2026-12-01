@@ -168,23 +168,35 @@ export interface BrandTotalBreakdown {
   net: number;
 }
 
+export interface CategoryExtraTotalBreakdown {
+  subtotal: number;
+  extraPercent: number;
+  extraAmount: number;
+  grossWithExtra: number;
+}
+
 export interface BillTotalsResult {
   subtotal: number;
   discountPercent: number;
   discount: number;
+  extraCharges: number;
+  extraChargePercent: number;
   total: number;
   brandTotals: Record<string, BrandTotalBreakdown>;
+  categoryExtraTotals: Record<string, CategoryExtraTotalBreakdown>;
 }
 
 /**
- * Compute bill totals with percentage discount, supporting brand-wise discounts
+ * Compute bill totals with percentage discount (brand-wise or flat) and category-wise extra charges (+% markup)
  */
 export function calculateBillTotals(
-  items: Array<{ qty: number; unit_price: number; brand?: string }>,
+  items: Array<{ qty: number; unit_price: number; brand?: string; category?: string }>,
   discountPercent: number = 0,
-  brandDiscounts?: Record<string, number>
+  brandDiscounts?: Record<string, number>,
+  categoryExtraCharges?: Record<string, number>
 ): BillTotalsResult {
   const brandSubtotals: Record<string, number> = {};
+  const categorySubtotals: Record<string, number> = {};
 
   items.forEach((item) => {
     const qty = Math.max(0, item.qty || 0);
@@ -193,6 +205,10 @@ export function calculateBillTotals(
     const rawBrand = (item.brand || 'Standard').trim();
     const brand = rawBrand || 'Standard';
     brandSubtotals[brand] = (brandSubtotals[brand] || 0) + lineTotal;
+
+    const rawCat = (item.category || 'General').trim();
+    const category = rawCat || 'General';
+    categorySubtotals[category] = (categorySubtotals[category] || 0) + lineTotal;
   });
 
   const rawSubtotal = Object.values(brandSubtotals).reduce((sum, v) => sum + v, 0);
@@ -239,17 +255,47 @@ export function calculateBillTotals(
     });
   }
 
+  // Category-wise Extra Charges (% increase in price per category)
+  const normalizedExtraCharges = new Map<string, number>();
+  if (categoryExtraCharges) {
+    for (const [key, val] of Object.entries(categoryExtraCharges)) {
+      normalizedExtraCharges.set(key.trim().toLowerCase(), Math.max(0, Math.min(500, Number(val) || 0)));
+    }
+  }
+
+  const categoryExtraTotals: Record<string, CategoryExtraTotalBreakdown> = {};
+  let totalExtraCharges = 0;
+
+  Object.entries(categorySubtotals).forEach(([cat, cSub]) => {
+    const lower = cat.trim().toLowerCase();
+    const extraPct = normalizedExtraCharges.has(lower) ? normalizedExtraCharges.get(lower)! : 0;
+    const extraAmt = Math.round(((cSub * extraPct) / 100) * 100) / 100;
+    totalExtraCharges += extraAmt;
+    categoryExtraTotals[cat] = {
+      subtotal: Math.round(cSub * 100) / 100,
+      extraPercent: extraPct,
+      extraAmount: extraAmt,
+      grossWithExtra: Math.round((cSub + extraAmt) * 100) / 100,
+    };
+  });
+
   const finalDiscount = Math.min(subtotal, Math.round(totalDiscount * 100) / 100);
-  const total = Math.max(0, Math.round((subtotal - finalDiscount) * 100) / 100);
+  const finalExtraCharges = Math.max(0, Math.round(totalExtraCharges * 100) / 100);
+  const total = Math.max(0, Math.round((subtotal - finalDiscount + finalExtraCharges) * 100) / 100);
   const effectivePercent =
     subtotal > 0 ? Math.round((finalDiscount / subtotal) * 10000) / 100 : 0;
+  const effectiveExtraPercent =
+    subtotal > 0 ? Math.round((finalExtraCharges / subtotal) * 10000) / 100 : 0;
 
   return {
     subtotal,
     discountPercent: hasBrandDiscounts ? effectivePercent : Math.max(0, Math.min(100, discountPercent)),
     discount: finalDiscount,
+    extraCharges: finalExtraCharges,
+    extraChargePercent: effectiveExtraPercent,
     total,
     brandTotals,
+    categoryExtraTotals,
   };
 }
 

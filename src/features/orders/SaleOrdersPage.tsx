@@ -16,6 +16,7 @@ import { SearchableProductSelect, ProductSearchAddBar } from '@/components/ui/Pr
 import { ProductCatalogPicker } from '@/components/ProductCatalogPicker';
 import { QuickProductModal } from '@/components/QuickProductModal';
 import { BrandDiscountsSection, calculateBrandWiseTotals } from '@/components/BrandDiscountsSection';
+import { CategoryExtraChargesSection, calculateCategoryExtraCharges } from '@/components/CategoryExtraChargesSection';
 import { TableSkeleton } from '@/components/ui/Skeleton';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { useToast } from '@/components/ui/Toast';
@@ -75,12 +76,14 @@ export const SaleOrdersPage: React.FC = () => {
     product_code: string;
     product_name: string;
     brand: string;
+    category?: string;
     unit: string;
     qty: number;
     unit_price: number;
     line_total: number;
   }>>([]);
   const [brandDiscounts, setBrandDiscounts] = useState<Record<string, number>>({});
+  const [categoryExtraCharges, setCategoryExtraCharges] = useState<Record<string, number>>({});
   const [isSaving, setIsSaving] = useState(false);
 
   // Quick Create New Product Modal state
@@ -169,6 +172,7 @@ export const SaleOrdersPage: React.FC = () => {
     setDestination('');
     setNotes('');
     setBrandDiscounts({});
+    setCategoryExtraCharges({});
 
     const first = products[0];
     const initialPrice = first?.wholesale_price && first.wholesale_price > 0 ? first.wholesale_price : first?.price || 0;
@@ -178,6 +182,7 @@ export const SaleOrdersPage: React.FC = () => {
         product_code: first?.code || '',
         product_name: first?.name || '',
         brand: first?.brand || 'Standard',
+        category: first?.category || 'General',
         unit: first?.unit || 'box',
         qty: 25,
         unit_price: initialPrice,
@@ -266,6 +271,7 @@ export const SaleOrdersPage: React.FC = () => {
             product_code: prod.code,
             product_name: prod.name,
             brand: prod.brand || 'Standard',
+            category: prod.category || 'General',
             unit: prod.unit || 'box',
             qty: qty,
             unit_price: rate,
@@ -302,6 +308,7 @@ export const SaleOrdersPage: React.FC = () => {
           product_code: prod.code,
           product_name: prod.name,
           brand: prod.brand || 'Standard',
+          category: prod.category || 'General',
           unit: prod.unit || 'box',
           qty: qty,
           unit_price: rate,
@@ -319,6 +326,7 @@ export const SaleOrdersPage: React.FC = () => {
         product_code: '',
         product_name: name,
         brand: 'Standard',
+        category: 'General',
         unit: 'box',
         qty: 10,
         unit_price: 100,
@@ -346,6 +354,7 @@ export const SaleOrdersPage: React.FC = () => {
           row.product_code = prod.code;
           row.product_name = prod.name;
           row.brand = prod.brand || 'Standard';
+          row.category = prod.category || 'General';
           row.unit = prod.unit || 'box';
           row.unit_price =
             pricingType === 'wholesale' && prod.wholesale_price && prod.wholesale_price > 0
@@ -389,6 +398,37 @@ export const SaleOrdersPage: React.FC = () => {
     );
   }, [soItems, brandDiscounts]);
 
+  const availableOrderCategories = useMemo(() => {
+    const set = new Set<string>();
+    products.forEach((p) => {
+      if (p.category) set.add(p.category);
+    });
+    soItems.forEach((it) => {
+      if (it.category) set.add(it.category);
+    });
+    return Array.from(set).sort();
+  }, [products, soItems]);
+
+  const categoryExtraTotals = useMemo(() => {
+    return calculateCategoryExtraCharges(
+      soItems.map((it) => ({
+        category: it.category || 'General',
+        qty: it.qty,
+        unit_price: it.unit_price,
+        line_total: it.line_total,
+      })),
+      categoryExtraCharges,
+      availableOrderCategories
+    );
+  }, [soItems, categoryExtraCharges, availableOrderCategories]);
+
+  const netSoTotalAmount = useMemo(() => {
+    return Math.max(
+      0,
+      Math.round((brandDiscountTotals.netTotal + categoryExtraTotals.totalExtraCharges) * 100) / 100
+    );
+  }, [brandDiscountTotals.netTotal, categoryExtraTotals.totalExtraCharges]);
+
   const handleSaveSo = async () => {
     if (!customerName.trim()) {
       toast('Please enter or select a customer name', 'error');
@@ -422,7 +462,9 @@ export const SaleOrdersPage: React.FC = () => {
         discount_amount: brandDiscountTotals.totalDiscount,
         discount_percent: brandDiscountTotals.effectiveDiscountPercent,
         brand_discounts: brandDiscounts,
-        total_amount: brandDiscountTotals.netTotal,
+        extra_charges: categoryExtraTotals.totalExtraCharges,
+        category_extra_charges: categoryExtraCharges,
+        total_amount: netSoTotalAmount,
         payment_status: 'unpaid',
         paid_amount: 0,
         transport_name: transportName.trim() || undefined,
@@ -447,6 +489,7 @@ export const SaleOrdersPage: React.FC = () => {
           product_code: it.product_code || undefined,
           product_name: it.product_name.trim(),
           brand: b,
+          category: it.category || 'General',
           unit: it.unit || 'box',
           qty: it.qty,
           unit_price: it.unit_price,
@@ -1456,6 +1499,24 @@ export const SaleOrdersPage: React.FC = () => {
               }}
             />
 
+            {/* Category Extra Charges (+% Price Increase) Section */}
+            <CategoryExtraChargesSection
+              items={soItems}
+              categoryExtraCharges={categoryExtraCharges}
+              onChangeCategoryExtraCharge={(cat, pct) => {
+                setCategoryExtraCharges((prev) => ({ ...prev, [cat]: pct }));
+              }}
+              onClearAllExtraCharges={() => setCategoryExtraCharges({})}
+              onApplyAllExtraCharges={(pct) => {
+                const next: Record<string, number> = {};
+                categoryExtraTotals.categorySummaries.forEach((s) => {
+                  next[s.category] = pct;
+                });
+                setCategoryExtraCharges(next);
+              }}
+              availableCategories={availableOrderCategories}
+            />
+
             <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center pt-2 border-t border-border gap-2 text-sm">
               <div className="text-xs space-y-0.5">
                 <div className="flex items-center gap-2">
@@ -1468,10 +1529,16 @@ export const SaleOrdersPage: React.FC = () => {
                     <span className="font-mono font-bold">- {formatINR(brandDiscountTotals.totalDiscount)} ({brandDiscountTotals.effectiveDiscountPercent}%)</span>
                   </div>
                 )}
+                {categoryExtraTotals.totalExtraCharges > 0 && (
+                  <div className="flex items-center gap-2 text-amber-600 dark:text-amber-400">
+                    <span>Category Extra Charges (+{categoryExtraTotals.effectiveExtraPercent}% avg):</span>
+                    <span className="font-mono font-bold">+ {formatINR(categoryExtraTotals.totalExtraCharges)}</span>
+                  </div>
+                )}
               </div>
               <div className="flex items-center gap-2">
                 <span className="text-text-muted font-bold">Net Total Order Value ({pricingType}):</span>
-                <span className="text-accent text-lg font-black font-mono">{formatINR(brandDiscountTotals.netTotal)}</span>
+                <span className="text-accent text-lg font-black font-mono">{formatINR(netSoTotalAmount)}</span>
               </div>
             </div>
           </div>

@@ -12,6 +12,7 @@ export interface CartItem {
   code: string;
   product_name: string;
   brand: string;
+  category?: string;
   unit: string;
   unit_price: number;
   qty: number;
@@ -26,6 +27,7 @@ interface CartState {
   discount_percent: number;
   defaultBrandDiscounts: Record<string, number>;
   brand_discounts: Record<string, number>;
+  category_extra_charges: Record<string, number>;
   payment_mode: PaymentMode;
   pricing_type: 'retail' | 'wholesale';
   editingBillId: string | null;
@@ -43,6 +45,8 @@ interface CartState {
   setDiscountPercent: (percent: number) => void;
   setBrandDiscount: (brand: string, percent: number) => void;
   clearBrandDiscounts: () => void;
+  setCategoryExtraCharge: (category: string, percent: number) => void;
+  clearCategoryExtraCharges: () => void;
   initializeBrandDiscounts: (brands: Brand[], force?: boolean) => void;
   syncCartBrands: (products: Product[]) => void;
   setPaymentMode: (mode: PaymentMode) => void;
@@ -92,6 +96,7 @@ export const useCartStore = create<CartState>((set, get) => ({
   discount_percent: 0,
   defaultBrandDiscounts: {},
   brand_discounts: {},
+  category_extra_charges: {},
   payment_mode: 'cash',
   pricing_type: 'retail',
   editingBillId: null,
@@ -134,6 +139,7 @@ export const useCartStore = create<CartState>((set, get) => ({
           code: product.code,
           product_name: product.name,
           brand: brand,
+          category: product.category || 'General',
           unit: product.unit || 'box',
           unit_price: effectivePrice,
           qty: quantity,
@@ -163,8 +169,18 @@ export const useCartStore = create<CartState>((set, get) => ({
           nameMap.get(item.product_name.trim().toLowerCase());
         if (prod) {
           const effectiveBrand = resolveItemBrand(prod.brand, prod.category);
-          if (effectiveBrand && effectiveBrand !== item.brand) {
-            return { ...item, brand: effectiveBrand, product_id: prod.id, code: prod.code };
+          const effectiveCategory = prod.category || item.category || 'General';
+          if (
+            (effectiveBrand && effectiveBrand !== item.brand) ||
+            effectiveCategory !== item.category
+          ) {
+            return {
+              ...item,
+              brand: effectiveBrand || item.brand,
+              category: effectiveCategory,
+              product_id: prod.id,
+              code: prod.code,
+            };
           }
         }
         return item;
@@ -230,6 +246,23 @@ export const useCartStore = create<CartState>((set, get) => ({
 
   clearBrandDiscounts: () => set({ brand_discounts: {} }),
 
+  setCategoryExtraCharge: (category: string, percent: number) => {
+    const validPct = Math.max(0, Math.min(500, Math.round(percent * 100) / 100));
+    set((state) => {
+      const updated = { ...state.category_extra_charges };
+      const target = category.trim().toLowerCase();
+      for (const k of Object.keys(updated)) {
+        if (k.trim().toLowerCase() === target && k !== category) {
+          delete updated[k];
+        }
+      }
+      updated[category] = validPct;
+      return { category_extra_charges: updated };
+    });
+  },
+
+  clearCategoryExtraCharges: () => set({ category_extra_charges: {} }),
+
   initializeBrandDiscounts: (brands: Brand[], force: boolean = false) => {
     if (!brands || brands.length === 0) return;
     set((state) => {
@@ -294,6 +327,7 @@ export const useCartStore = create<CartState>((set, get) => ({
       discount_percent: 0,
       defaultBrandDiscounts: defaults,
       brand_discounts: { ...defaults },
+      category_extra_charges: {},
       payment_mode: 'cash',
       editingBillId: null,
       editingBillNo: null,
@@ -354,6 +388,7 @@ export const useCartStore = create<CartState>((set, get) => ({
       customer_phone: bill.customer_phone || '',
       discount_percent: calculatedPct,
       brand_discounts: mergedDiscounts,
+      category_extra_charges: bill.category_extra_charges ? { ...bill.category_extra_charges } : {},
       payment_mode: bill.payment_mode,
       editingBillId: bill.id,
       editingBillNo: bill.bill_no,
@@ -363,8 +398,8 @@ export const useCartStore = create<CartState>((set, get) => ({
   },
 
   getTotals: () => {
-    const { items, discount_percent, brand_discounts } = get();
-    return calculateBillTotals(items, discount_percent, brand_discounts);
+    const { items, discount_percent, brand_discounts, category_extra_charges } = get();
+    return calculateBillTotals(items, discount_percent, brand_discounts, category_extra_charges);
   },
 
   saveBill: async (currentUser: Profile, companyId?: string) => {
@@ -374,6 +409,7 @@ export const useCartStore = create<CartState>((set, get) => ({
       customer_phone,
       payment_mode,
       brand_discounts,
+      category_extra_charges,
       editingBillId,
       editingBillNo,
       editingBillCreatedAt,
@@ -402,7 +438,12 @@ export const useCartStore = create<CartState>((set, get) => ({
       effectiveBrandDiscounts = { ...get().defaultBrandDiscounts };
     }
 
-    const { subtotal, discount, total } = calculateBillTotals(items, 0, effectiveBrandDiscounts);
+    const { subtotal, discount, extraCharges, total } = calculateBillTotals(
+      items,
+      0,
+      effectiveBrandDiscounts,
+      category_extra_charges
+    );
     const nowIso = new Date().toISOString();
 
     const isEditing = Boolean(editingBillId);
@@ -417,6 +458,8 @@ export const useCartStore = create<CartState>((set, get) => ({
       customer_phone: customer_phone.trim() || null,
       subtotal,
       discount,
+      extra_charges: extraCharges,
+      category_extra_charges: { ...category_extra_charges },
       total,
       payment_mode,
       created_by: isEditing && editingBillCreatedBy ? editingBillCreatedBy : currentUser.id,

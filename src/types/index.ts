@@ -152,6 +152,7 @@ export interface PurchaseOrderItem {
   product_code?: string;
   product_name: string;
   brand?: string;
+  category?: string;
   unit: string;
   qty: number;
   unit_cost: number;
@@ -178,6 +179,8 @@ export interface SaleOrder {
   discount_amount: number;
   discount_percent?: number;
   brand_discounts?: Record<string, number>;
+  extra_charges?: number;
+  category_extra_charges?: Record<string, number>;
   total_amount: number;
   payment_status: 'unpaid' | 'partial' | 'paid';
   paid_amount?: number;
@@ -208,6 +211,7 @@ export interface SaleOrderItem {
   product_code?: string;
   product_name: string;
   brand?: string;
+  category?: string;
   unit: string;
   qty: number;
   unit_price: number;
@@ -339,6 +343,8 @@ export interface Bill {
   updated_at: string;
   sync_status?: 'synced' | 'pending';
   brand_discounts?: Record<string, number>; // Mapping brand name -> discount percentage
+  extra_charges?: number;
+  category_extra_charges?: Record<string, number>; // Mapping category name -> % price increase
 }
 
 export interface BillItem {

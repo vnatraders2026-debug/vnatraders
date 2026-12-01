@@ -38,6 +38,7 @@ import {
   AlertTriangle,
   FolderPlus,
   Info,
+  MapPin,
 } from 'lucide-react';
 
 const productSchema = z.object({
@@ -49,13 +50,14 @@ const productSchema = z.object({
   price: z.number().gt(0, 'Retail price must be greater than 0'),
   wholesale_price: z.number().min(0, 'Wholesale price cannot be negative').optional().default(0),
   stock: z.number().min(0, 'Stock cannot be negative').default(0),
+  company_id: z.string().optional(),
 });
 
 type ProductFormData = z.infer<typeof productSchema>;
 
 export const ProductsPage: React.FC = () => {
   const { user } = useAuth();
-  const { activeCompanyId, isAllCompanies } = useCompany();
+  const { activeCompanyId, isAllCompanies, companies } = useCompany();
   const isAdmin = user?.role === 'admin';
   const { toast } = useToast();
   const [products, setProducts] = useState<Product[]>([]);
@@ -66,6 +68,13 @@ export const ProductsPage: React.FC = () => {
   const [categoryFilter, setCategoryFilter] = useState('all');
   const [brandFilter, setBrandFilter] = useState('all');
   const [statusFilter, setStatusFilter] = useState('all');
+  const [locationFilter, setLocationFilter] = useState('all');
+
+  const companyNameMap = useMemo(() => {
+    const map = new Map<string, string>();
+    companies.forEach((c) => map.set(c.id, c.name));
+    return map;
+  }, [companies]);
 
   // Drawer form state
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
@@ -200,25 +209,34 @@ export const ProductsPage: React.FC = () => {
     searchQuery.trim() !== '' ||
     brandFilter !== 'all' ||
     categoryFilter !== 'all' ||
-    statusFilter !== 'all';
+    statusFilter !== 'all' ||
+    locationFilter !== 'all';
 
   const handleClearFilters = () => {
     setSearchQuery('');
     setBrandFilter('all');
     setCategoryFilter('all');
     setStatusFilter('all');
+    setLocationFilter('all');
     toast('All filters cleared', 'info');
   };
 
   // Filtered products
   const filteredProducts = useMemo(() => {
     return products.filter((p) => {
-      // 0. Company isolation filter
-      const matchesCompany =
-        isAllCompanies ||
-        p.company_id === activeCompanyId ||
-        (!p.company_id && activeCompanyId === DEFAULT_COMPANY_ID);
-      if (!matchesCompany) return false;
+      // 0. Stock Location / Company isolation filter
+      if (locationFilter !== 'all') {
+        const matchesLoc =
+          p.company_id === locationFilter ||
+          (!p.company_id && locationFilter === DEFAULT_COMPANY_ID);
+        if (!matchesLoc) return false;
+      } else {
+        const matchesCompany =
+          isAllCompanies ||
+          p.company_id === activeCompanyId ||
+          (!p.company_id && activeCompanyId === DEFAULT_COMPANY_ID);
+        if (!matchesCompany) return false;
+      }
 
       if (searchQuery.trim()) {
         const q = searchQuery.toLowerCase().trim();
@@ -242,7 +260,7 @@ export const ProductsPage: React.FC = () => {
       }
       return true;
     });
-  }, [products, searchQuery, categoryFilter, brandFilter, statusFilter]);
+  }, [products, searchQuery, categoryFilter, brandFilter, statusFilter, locationFilter, activeCompanyId, isAllCompanies]);
 
   const handleCreateCategory = async () => {
     const trimmed = newCategoryName.trim();
@@ -326,6 +344,7 @@ export const ProductsPage: React.FC = () => {
       price: 0,
       wholesale_price: 0,
       stock: 0,
+      company_id: activeCompanyId || DEFAULT_COMPANY_ID,
     });
     setIsDrawerOpen(true);
   };
@@ -341,6 +360,7 @@ export const ProductsPage: React.FC = () => {
       price: product.price,
       wholesale_price: product.wholesale_price || 0,
       stock: product.stock,
+      company_id: product.company_id || activeCompanyId || DEFAULT_COMPANY_ID,
     });
     setIsDrawerOpen(true);
   };
@@ -377,7 +397,7 @@ export const ProductsPage: React.FC = () => {
       price: finalPrice,
       wholesale_price: finalWholesalePrice,
       stock: data.stock,
-      company_id: editingProduct?.company_id || activeCompanyId || DEFAULT_COMPANY_ID,
+      company_id: data.company_id || editingProduct?.company_id || activeCompanyId || DEFAULT_COMPANY_ID,
       is_active: editingProduct ? editingProduct.is_active : true,
       created_at: editingProduct?.created_at || now,
       updated_at: now,
@@ -787,6 +807,20 @@ export const ProductsPage: React.FC = () => {
             ))}
           </Select>
 
+          {/* Stock Location (Company) Filter */}
+          <Select
+            value={locationFilter}
+            onChange={(e) => setLocationFilter(e.target.value)}
+            className="text-xs min-h-[40px]"
+          >
+            <option value="all">All Stock Locations</option>
+            {companies.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.name}{c.city ? ` (${c.city})` : ''}
+              </option>
+            ))}
+          </Select>
+
           {/* Status Filter */}
           <Select
             value={statusFilter}
@@ -922,6 +956,19 @@ export const ProductsPage: React.FC = () => {
               </button>
             </span>
           )}
+          {locationFilter !== 'all' && (
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-background border border-border rounded text-text font-medium text-[11px]">
+              Location: <strong className="text-accent">{companyNameMap.get(locationFilter) || locationFilter}</strong>
+              <button
+                type="button"
+                onClick={() => setLocationFilter('all')}
+                className="hover:text-danger ml-0.5"
+                title="Remove location filter"
+              >
+                <X size={12} />
+              </button>
+            </span>
+          )}
           <button
             type="button"
             onClick={handleClearFilters}
@@ -950,6 +997,7 @@ export const ProductsPage: React.FC = () => {
               <TableHead>Name</TableHead>
               <TableHead>Brand</TableHead>
               <TableHead>Category</TableHead>
+              <TableHead>Stock Location</TableHead>
               <TableHead>Unit</TableHead>
               <TableHead className="text-right">Retail (₹)</TableHead>
               <TableHead className="text-right">Wholesale (₹)</TableHead>
@@ -1031,6 +1079,12 @@ export const ProductsPage: React.FC = () => {
                     </span>
                   </TableCell>
                   <TableCell className="text-text-muted">{p.category}</TableCell>
+                  <TableCell>
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-semibold bg-surface border border-border text-text">
+                      <MapPin size={11} className="text-accent shrink-0" />
+                      {companyNameMap.get(p.company_id || DEFAULT_COMPANY_ID) || 'VNA TRADERS'}
+                    </span>
+                  </TableCell>
                   <TableCell className="text-xs text-text-muted uppercase">{p.unit}</TableCell>
                   <TableCell className="text-right tabular-nums font-semibold">
                     {formatINR(p.price)}
@@ -1177,6 +1231,25 @@ export const ProductsPage: React.FC = () => {
             <option value="packet">Packet</option>
             <option value="bag">Bag</option>
           </Select>
+
+          <div>
+            <label className="block text-xs font-semibold text-text mb-1">
+              Stock Location (Company)
+            </label>
+            <select
+              className="w-full min-h-[44px] px-3 py-2 text-sm bg-surface text-text border border-border rounded focus:outline-none focus:ring-2 focus:ring-accent"
+              {...register('company_id')}
+            >
+              {companies.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}{c.city ? ` (${c.city})` : ''}
+                </option>
+              ))}
+            </select>
+            <p className="text-[11px] text-text-muted mt-1">
+              Select the company / godown where this product stock is held.
+            </p>
+          </div>
 
           <div className="grid grid-cols-2 gap-3">
             <Input

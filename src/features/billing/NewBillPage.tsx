@@ -7,6 +7,7 @@ import { searchProducts, createProductSearchIndex } from '@/db/search';
 import { Product, ShopSettings, PaymentMode, Bill, BillItem, Brand } from '@/types';
 import { formatINR, BrandTotalBreakdown } from '@/lib/format';
 import { ReceiptModal } from './ReceiptModal';
+import { CategoryExtraChargesSection } from '@/components/CategoryExtraChargesSection';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
 import { VnaLogo } from '@/components/VnaLogo';
@@ -39,6 +40,7 @@ export const NewBillPage: React.FC = () => {
     customer_name,
     customer_phone,
     brand_discounts,
+    category_extra_charges,
     payment_mode,
     pricing_type,
     setPricingType,
@@ -52,6 +54,8 @@ export const NewBillPage: React.FC = () => {
     setDiscountPercent,
     setBrandDiscount,
     clearBrandDiscounts,
+    setCategoryExtraCharge,
+    clearCategoryExtraCharges,
     setPaymentMode,
     clearCart,
     getTotals,
@@ -510,6 +514,10 @@ export const NewBillPage: React.FC = () => {
             total={totals.total}
             brandTotals={totals.brandTotals}
             brand_discounts={brand_discounts}
+            extraCharges={totals.extraCharges}
+            extraChargePercent={totals.extraChargePercent}
+            category_extra_charges={category_extra_charges}
+            availableCategories={categories.filter((c) => c !== 'All')}
             customer_name={customer_name}
             customer_phone={customer_phone}
             payment_mode={payment_mode}
@@ -527,6 +535,8 @@ export const NewBillPage: React.FC = () => {
             setDiscountPercent={setDiscountPercent}
             setBrandDiscount={setBrandDiscount}
             clearBrandDiscounts={clearBrandDiscounts}
+            setCategoryExtraCharge={setCategoryExtraCharge}
+            clearCategoryExtraCharges={clearCategoryExtraCharges}
             setPaymentMode={setPaymentMode}
             clearCart={() => clearCart(dbBrands)}
             onSaveBill={handleSaveBill}
@@ -594,6 +604,10 @@ export const NewBillPage: React.FC = () => {
               total={totals.total}
               brandTotals={totals.brandTotals}
               brand_discounts={brand_discounts}
+              extraCharges={totals.extraCharges}
+              extraChargePercent={totals.extraChargePercent}
+              category_extra_charges={category_extra_charges}
+              availableCategories={categories.filter((c) => c !== 'All')}
               customer_name={customer_name}
               customer_phone={customer_phone}
               payment_mode={payment_mode}
@@ -611,6 +625,8 @@ export const NewBillPage: React.FC = () => {
               setDiscountPercent={setDiscountPercent}
               setBrandDiscount={setBrandDiscount}
               clearBrandDiscounts={clearBrandDiscounts}
+              setCategoryExtraCharge={setCategoryExtraCharge}
+              clearCategoryExtraCharges={clearCategoryExtraCharges}
               setPaymentMode={setPaymentMode}
               clearCart={() => clearCart(dbBrands)}
               onSaveBill={handleSaveBill}
@@ -727,6 +743,10 @@ interface BillPaneContentProps {
   total: number;
   brandTotals: Record<string, BrandTotalBreakdown>;
   brand_discounts: Record<string, number>;
+  extraCharges: number;
+  extraChargePercent: number;
+  category_extra_charges: Record<string, number>;
+  availableCategories?: string[];
   customer_name: string;
   customer_phone: string;
   payment_mode: PaymentMode;
@@ -744,6 +764,8 @@ interface BillPaneContentProps {
   setDiscountPercent: (percent: number) => void;
   setBrandDiscount: (brand: string, percent: number) => void;
   clearBrandDiscounts: () => void;
+  setCategoryExtraCharge: (category: string, percent: number) => void;
+  clearCategoryExtraCharges: () => void;
   setPaymentMode: (mode: PaymentMode) => void;
   clearCart: () => void;
   onSaveBill: () => void;
@@ -757,6 +779,10 @@ const BillPaneContent: React.FC<BillPaneContentProps> = ({
   total,
   brandTotals,
   brand_discounts,
+  extraCharges,
+  extraChargePercent,
+  category_extra_charges,
+  availableCategories = [],
   customer_name,
   customer_phone,
   payment_mode,
@@ -774,6 +800,8 @@ const BillPaneContent: React.FC<BillPaneContentProps> = ({
   setDiscountPercent,
   setBrandDiscount,
   clearBrandDiscounts,
+  setCategoryExtraCharge,
+  clearCategoryExtraCharges,
   setPaymentMode,
   clearCart,
   onSaveBill,
@@ -1176,6 +1204,22 @@ const BillPaneContent: React.FC<BillPaneContentProps> = ({
               )}
             </div>
           </div>
+
+          {/* CATEGORY EXTRA CHARGES (+% PRICE INCREASE) MODULE — behind Discounts */}
+          <CategoryExtraChargesSection
+            items={items}
+            categoryExtraCharges={category_extra_charges}
+            onChangeCategoryExtraCharge={setCategoryExtraCharge}
+            onClearAllExtraCharges={clearCategoryExtraCharges}
+            onApplyAllExtraCharges={(pct) => {
+              const cats = new Set<string>([
+                ...availableCategories,
+                ...items.map((i) => i.category || 'General'),
+              ]);
+              cats.forEach((c) => setCategoryExtraCharge(c, pct));
+            }}
+            availableCategories={availableCategories}
+          />
         </div>
       </div>
 
@@ -1191,6 +1235,13 @@ const BillPaneContent: React.FC<BillPaneContentProps> = ({
             <div className="flex justify-between text-success font-semibold">
               <span>Total Discount ({discountPercent}% effective):</span>
               <span className="tabular-nums font-mono">- {formatINR(discountAmount)}</span>
+            </div>
+          )}
+
+          {extraCharges > 0 && (
+            <div className="flex justify-between text-amber-600 dark:text-amber-400 font-semibold">
+              <span>Category Extra Charges (+{extraChargePercent}% avg):</span>
+              <span className="tabular-nums font-mono">+ {formatINR(extraCharges)}</span>
             </div>
           )}
 
