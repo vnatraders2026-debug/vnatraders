@@ -1,11 +1,13 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { db, restoreMissingBills, initLocalDatabase } from '@/db';
-import { Bill, BillItem, Profile, Product } from '@/types';
+import { db, restoreMissingBills, initLocalDatabase, DEFAULT_COMPANY_ID } from '@/db';
+import { useCompany } from '@/features/companies/CompanyContext';
+import { Bill, BillItem, Profile, Product, Company, SaleOrder } from '@/types';
 import { formatINR, formatISTDate, formatDateDMY, formatNumber } from '@/lib/format';
 import { printFormattedElement } from '@/lib/printer/printService';
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from '@/components/ui/Table';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
+import { Select } from '@/components/ui/Select';
 import { TableSkeleton } from '@/components/ui/Skeleton';
 import { VnaLogo } from '@/components/VnaLogo';
 import {
@@ -22,10 +24,16 @@ import {
   CreditCard,
   UserCheck,
   RotateCcw,
+  Users,
+  MapPin,
+  Trophy,
+  Building2,
 } from 'lucide-react';
 
 type ReportTab =
   | 'summary'
+  | 'customers'
+  | 'locations'
   | 'products'
   | 'brands'
   | 'gst'
@@ -34,13 +42,18 @@ type ReportTab =
   | 'register';
 
 export const ReportsPage: React.FC = () => {
+  const { companies: contextCompanies } = useCompany();
   const [activeTab, setActiveTab] = useState<ReportTab>('summary');
   const [bills, setBills] = useState<Bill[]>([]);
   const [billItems, setBillItems] = useState<BillItem[]>([]);
+  const [saleOrders, setSaleOrders] = useState<SaleOrder[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
+  const [companies, setCompanies] = useState<Company[]>([]);
   const [profiles, setProfiles] = useState<Map<string, Profile>>(new Map());
   const [loading, setLoading] = useState(true);
   const [registerSearch, setRegisterSearch] = useState('');
+  const [customerSearch, setCustomerSearch] = useState('');
+  const [locationFilter, setLocationFilter] = useState<string>('all');
   const [isPrinting, setIsPrinting] = useState(false);
 
   // Date filters
@@ -57,11 +70,13 @@ export const ReportsPage: React.FC = () => {
       await initLocalDatabase();
       await restoreMissingBills();
 
-      const [allBills, allItems, allProducts, allProfiles] = await Promise.all([
+      const [allBills, allItems, allProducts, allProfiles, allCompanies, allSaleOrders] = await Promise.all([
         db.bills.toArray(),
         db.bill_items.toArray(),
         db.products.toArray(),
         db.profiles.toArray(),
+        db.companies.toArray(),
+        db.sale_orders.toArray(),
       ]);
 
       const profMap = new Map<string, Profile>();
@@ -69,7 +84,9 @@ export const ReportsPage: React.FC = () => {
 
       setBills(allBills);
       setBillItems(allItems);
+      setSaleOrders(allSaleOrders);
       setProducts(allProducts);
+      setCompanies(allCompanies.length > 0 ? allCompanies : contextCompanies);
       setProfiles(profMap);
     } finally {
       setLoading(false);
@@ -81,9 +98,13 @@ export const ReportsPage: React.FC = () => {
 
     const handleSync = () => loadData();
     window.addEventListener('bills-synced', handleSync);
+    window.addEventListener('sale-orders-synced', handleSync);
+    window.addEventListener('companies-synced', handleSync);
     window.addEventListener('supabase-data-refreshed', handleSync);
     return () => {
       window.removeEventListener('bills-synced', handleSync);
+      window.removeEventListener('sale-orders-synced', handleSync);
+      window.removeEventListener('companies-synced', handleSync);
       window.removeEventListener('supabase-data-refreshed', handleSync);
     };
   }, []);
@@ -127,16 +148,38 @@ export const ReportsPage: React.FC = () => {
     }
   };
 
-  // Filter bills within selected date range (inclusive)
+  // Filter bills within selected date range (inclusive) and optional location filter
   const filteredBills = useMemo(() => {
     const fromTime = new Date(`${fromDate}T00:00:00`).getTime();
     const toTime = new Date(`${toDate}T23:59:59.999`).getTime();
 
     return bills.filter((b) => {
       const billTime = new Date(b.created_at).getTime();
-      return billTime >= fromTime && billTime <= toTime;
+      if (billTime < fromTime || billTime > toTime) return false;
+      if (locationFilter !== 'all') {
+        const billCompany = b.company_id || DEFAULT_COMPANY_ID;
+        if (billCompany !== locationFilter) return false;
+      }
+      return true;
     });
-  }, [bills, fromDate, toDate]);
+  }, [bills, fromDate, toDate, locationFilter]);
+
+  // Sale orders within selected date range (for customer & location analytics)
+  const filteredSaleOrders = useMemo(() => {
+    const fromTime = new Date(`${fromDate}T00:00:00`).getTime();
+    const toTime = new Date(`${toDate}T23:59:59.999`).getTime();
+
+    return saleOrders.filter((so) => {
+      const t = new Date(so.created_at || so.order_date).getTime();
+      if (t < fromTime || t > toTime) return false;
+      if (so.status === 'cancelled') return false;
+      if (locationFilter !== 'all') {
+        const soCompany = so.company_id || DEFAULT_COMPANY_ID;
+        if (soCompany !== locationFilter) return false;
+      }
+      return true;
+    });
+  }, [saleOrders, fromDate, toDate, locationFilter]);
 
   const filteredBillIds = useMemo(() => {
     return new Set(filteredBills.map((b) => b.id));
@@ -316,7 +359,222 @@ export const ReportsPage: React.FC = () => {
       .sort((a, b) => b.total - a.total);
   }, [filteredBills, profiles]);
 
-  // 7. Filtered Bill Register with search
+  // 7. Customer-Wise Sales Report
+  const customerSalesData = useMemo(() => {
+    const billItemQtyByBillId = new Map<string, number>();
+    filteredItems.forEach((it) => {
+      billItemQtyByBillId.set(it.bill_id, (billItemQtyByBillId.get(it.bill_id) || 0) + (it.qty || 0));
+    });
+
+    const map = new Map<
+      string,
+      {
+        customerName: string;
+        customerPhone: string;
+        billCount: number;
+        soCount: number;
+        boxesPurchased: number;
+        subtotal: number;
+        discount: number;
+        extraCharges: number;
+        totalRevenue: number;
+        lastOrderDate: string;
+      }
+    >();
+
+    const getCustomerKey = (name?: string | null, phone?: string | null) => {
+      const n = (name || '').trim() || 'Counter Walk-in';
+      const p = (phone || '').trim();
+      return p ? `${n.toLowerCase()}__${p}` : n.toLowerCase();
+    };
+
+    filteredBills.forEach((b) => {
+      const name = (b.customer_name || '').trim() || 'Counter Walk-in';
+      const phone = (b.customer_phone || '').trim() || '-';
+      const key = getCustomerKey(b.customer_name, b.customer_phone);
+      const curr = map.get(key) || {
+        customerName: name,
+        customerPhone: phone,
+        billCount: 0,
+        soCount: 0,
+        boxesPurchased: 0,
+        subtotal: 0,
+        discount: 0,
+        extraCharges: 0,
+        totalRevenue: 0,
+        lastOrderDate: b.created_at,
+      };
+      map.set(key, {
+        ...curr,
+        billCount: curr.billCount + 1,
+        boxesPurchased: curr.boxesPurchased + (billItemQtyByBillId.get(b.id) || 0),
+        subtotal: curr.subtotal + (b.subtotal || 0),
+        discount: curr.discount + (b.discount || 0),
+        extraCharges: curr.extraCharges + (b.extra_charges || 0),
+        totalRevenue: curr.totalRevenue + (b.total || 0),
+        lastOrderDate: b.created_at > curr.lastOrderDate ? b.created_at : curr.lastOrderDate,
+      });
+    });
+
+    filteredSaleOrders.forEach((so) => {
+      const name = (so.customer_name || '').trim() || 'Counter Walk-in';
+      const phone = (so.customer_phone || '').trim() || '-';
+      const key = getCustomerKey(so.customer_name, so.customer_phone);
+      const curr = map.get(key) || {
+        customerName: name,
+        customerPhone: phone,
+        billCount: 0,
+        soCount: 0,
+        boxesPurchased: 0,
+        subtotal: 0,
+        discount: 0,
+        extraCharges: 0,
+        totalRevenue: 0,
+        lastOrderDate: so.created_at || so.order_date,
+      };
+      const soDate = so.created_at || so.order_date;
+      map.set(key, {
+        ...curr,
+        soCount: curr.soCount + 1,
+        lastOrderDate: soDate > curr.lastOrderDate ? soDate : curr.lastOrderDate,
+      });
+    });
+
+    const totalRev = filteredBills.reduce((acc, b) => acc + (b.total || 0), 0) || 1;
+
+    return Array.from(map.values())
+      .map((c) => ({
+        ...c,
+        avgBillValue: c.billCount > 0 ? c.totalRevenue / c.billCount : 0,
+        sharePct: Math.round((c.totalRevenue / totalRev) * 1000) / 10,
+      }))
+      .sort((a, b) => b.totalRevenue - a.totalRevenue);
+  }, [filteredBills, filteredItems, filteredSaleOrders]);
+
+  const searchedCustomerSalesData = useMemo(() => {
+    if (!customerSearch.trim()) return customerSalesData;
+    const q = customerSearch.toLowerCase().trim();
+    return customerSalesData.filter(
+      (c) =>
+        c.customerName.toLowerCase().includes(q) ||
+        c.customerPhone.toLowerCase().includes(q)
+    );
+  }, [customerSalesData, customerSearch]);
+
+  // 8. Location-Wise (Company) Sales Report (across all companies in date range)
+  const locationSalesData = useMemo(() => {
+    const fromTime = new Date(`${fromDate}T00:00:00`).getTime();
+    const toTime = new Date(`${toDate}T23:59:59.999`).getTime();
+
+    const dateBills = bills.filter((b) => {
+      const t = new Date(b.created_at).getTime();
+      return t >= fromTime && t <= toTime;
+    });
+    const dateBillIds = new Set(dateBills.map((b) => b.id));
+    const dateItems = billItems.filter((it) => dateBillIds.has(it.bill_id));
+    const qtyByBill = new Map<string, number>();
+    dateItems.forEach((it) => {
+      qtyByBill.set(it.bill_id, (qtyByBill.get(it.bill_id) || 0) + (it.qty || 0));
+    });
+
+    const dateSaleOrders = saleOrders.filter((so) => {
+      const t = new Date(so.created_at || so.order_date).getTime();
+      return t >= fromTime && t <= toTime && so.status !== 'cancelled';
+    });
+
+    const map = new Map<
+      string,
+      {
+        companyId: string;
+        companyName: string;
+        city: string;
+        state: string;
+        billCount: number;
+        soCount: number;
+        boxesSold: number;
+        subtotal: number;
+        discount: number;
+        extraCharges: number;
+        totalRevenue: number;
+      }
+    >();
+
+    // Seed all known companies so even 0-sale locations appear in comparison
+    companies.forEach((c) => {
+      map.set(c.id, {
+        companyId: c.id,
+        companyName: c.name,
+        city: c.city || 'Hosur',
+        state: c.state || 'Tamil Nadu',
+        billCount: 0,
+        soCount: 0,
+        boxesSold: 0,
+        subtotal: 0,
+        discount: 0,
+        extraCharges: 0,
+        totalRevenue: 0,
+      });
+    });
+
+    dateBills.forEach((b) => {
+      const cid = b.company_id || DEFAULT_COMPANY_ID;
+      const curr = map.get(cid) || {
+        companyId: cid,
+        companyName: cid === DEFAULT_COMPANY_ID ? 'VNA TRADERS' : 'Company Depot',
+        city: 'Hosur',
+        state: 'Tamil Nadu',
+        billCount: 0,
+        soCount: 0,
+        boxesSold: 0,
+        subtotal: 0,
+        discount: 0,
+        extraCharges: 0,
+        totalRevenue: 0,
+      };
+      map.set(cid, {
+        ...curr,
+        billCount: curr.billCount + 1,
+        boxesSold: curr.boxesSold + (qtyByBill.get(b.id) || 0),
+        subtotal: curr.subtotal + (b.subtotal || 0),
+        discount: curr.discount + (b.discount || 0),
+        extraCharges: curr.extraCharges + (b.extra_charges || 0),
+        totalRevenue: curr.totalRevenue + (b.total || 0),
+      });
+    });
+
+    dateSaleOrders.forEach((so) => {
+      const cid = so.company_id || DEFAULT_COMPANY_ID;
+      const curr = map.get(cid) || {
+        companyId: cid,
+        companyName: cid === DEFAULT_COMPANY_ID ? 'VNA TRADERS' : 'Company Depot',
+        city: 'Hosur',
+        state: 'Tamil Nadu',
+        billCount: 0,
+        soCount: 0,
+        boxesSold: 0,
+        subtotal: 0,
+        discount: 0,
+        extraCharges: 0,
+        totalRevenue: 0,
+      };
+      map.set(cid, {
+        ...curr,
+        soCount: curr.soCount + 1,
+      });
+    });
+
+    const totalAllLocRev = Array.from(map.values()).reduce((s, r) => s + r.totalRevenue, 0) || 1;
+
+    return Array.from(map.values())
+      .map((loc) => ({
+        ...loc,
+        avgBillValue: loc.billCount > 0 ? loc.totalRevenue / loc.billCount : 0,
+        sharePct: Math.round((loc.totalRevenue / totalAllLocRev) * 1000) / 10,
+      }))
+      .sort((a, b) => b.totalRevenue - a.totalRevenue);
+  }, [bills, billItems, saleOrders, companies, fromDate, toDate]);
+
+  // 9. Filtered Bill Register with search
   const registerBills = useMemo(() => {
     if (!registerSearch.trim()) return filteredBills;
     const q = registerSearch.toLowerCase().trim();
@@ -338,6 +596,38 @@ export const ReportsPage: React.FC = () => {
     if (activeTab === 'summary') {
       headers = ['Date', 'Bill Count', 'Gross Subtotal (INR)', 'Discount Allowed (INR)', 'Net Sales (INR)', 'Average Bill (INR)'];
       rows = salesSummaryData.map((d) => [d.date, String(d.count), String(d.subtotal), String(d.discount), String(d.total), String(Math.round(d.avg * 100) / 100)]);
+    } else if (activeTab === 'customers') {
+      headers = ['Customer Name', 'Phone', 'Bills Count', 'Sale Orders', 'Boxes Purchased', 'Gross Subtotal (INR)', 'Discount (INR)', 'Extra Charges (INR)', 'Net Sales (INR)', 'Avg Bill (INR)', 'Share %'];
+      rows = searchedCustomerSalesData.map((c) => [
+        `"${c.customerName.replace(/"/g, '""')}"`,
+        c.customerPhone,
+        String(c.billCount),
+        String(c.soCount),
+        String(c.boxesPurchased),
+        String(c.subtotal),
+        String(c.discount),
+        String(c.extraCharges),
+        String(c.totalRevenue),
+        String(Math.round(c.avgBillValue * 100) / 100),
+        `${c.sharePct}%`,
+      ]);
+    } else if (activeTab === 'locations') {
+      headers = ['Rank', 'Company / Location', 'City', 'State', 'Bills Count', 'Sale Orders', 'Boxes Sold', 'Subtotal (INR)', 'Discount (INR)', 'Extra Charges (INR)', 'Net Sales (INR)', 'Avg Bill (INR)', 'Share %'];
+      rows = locationSalesData.map((l, idx) => [
+        String(idx + 1),
+        `"${l.companyName.replace(/"/g, '""')}"`,
+        l.city,
+        l.state,
+        String(l.billCount),
+        String(l.soCount),
+        String(l.boxesSold),
+        String(l.subtotal),
+        String(l.discount),
+        String(l.extraCharges),
+        String(l.totalRevenue),
+        String(Math.round(l.avgBillValue * 100) / 100),
+        `${l.sharePct}%`,
+      ]);
     } else if (activeTab === 'products') {
       headers = ['Product Name', 'Brand', 'Category', 'Quantity Sold (Boxes)', 'Total Revenue (INR)', 'Share %'];
       rows = productSalesData.map((d) => [`"${d.name.replace(/"/g, '""')}"`, d.brand, d.category, String(d.qty), String(d.revenue), `${d.sharePct}%`]);
@@ -463,8 +753,23 @@ export const ReportsPage: React.FC = () => {
             ))}
           </div>
 
-          {/* Explicit Custom Date Pickers */}
-          <div className="flex items-center gap-2 text-xs">
+          {/* Explicit Custom Date Pickers & Location Filter */}
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <div className="flex items-center gap-1">
+              <MapPin size={13} className="text-accent" />
+              <Select
+                value={locationFilter}
+                onChange={(e) => setLocationFilter(e.target.value)}
+                className="text-xs min-h-[32px] py-0.5"
+              >
+                <option value="all">All Company Locations</option>
+                {companies.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}{c.city ? ` (${c.city})` : ''}
+                  </option>
+                ))}
+              </Select>
+            </div>
             <div className="flex items-center gap-1">
               <span className="text-text-muted text-[11px]">From:</span>
               <Input
@@ -562,6 +867,8 @@ export const ReportsPage: React.FC = () => {
       <div className="flex border-b border-border bg-surface rounded-t-lg px-2 overflow-x-auto print:hidden">
         {[
           { id: 'summary', label: 'Sales Summary', icon: TrendingUp },
+          { id: 'customers', label: 'Customer-Wise', icon: Users },
+          { id: 'locations', label: 'Location-Wise', icon: MapPin },
           { id: 'products', label: 'Product Performance', icon: Boxes },
           { id: 'brands', label: 'Brand Breakdown', icon: Tag },
           { id: 'gst', label: 'GST & Tax Summary', icon: FileText },
@@ -657,6 +964,279 @@ export const ReportsPage: React.FC = () => {
                     )}
                   </TableBody>
                 </Table>
+              </div>
+            )}
+
+            {/* TAB 2A: CUSTOMER-WISE SALES REPORT */}
+            {activeTab === 'customers' && (
+              <div className="space-y-4">
+                {/* Customer Summary Highlight & Search */}
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-background border border-border rounded-lg p-3">
+                  <div className="flex flex-wrap items-center gap-4 text-xs">
+                    <div>
+                      <span className="text-text-muted block text-[10px] uppercase font-bold">Total Customers</span>
+                      <span className="text-base font-black text-text font-mono">{customerSalesData.length}</span>
+                    </div>
+                    {customerSalesData[0] && (
+                      <div className="pl-4 border-l border-border">
+                        <span className="text-text-muted block text-[10px] uppercase font-bold">Top Spending Customer</span>
+                        <span className="text-sm font-black text-accent">
+                          {customerSalesData[0].customerName} ({formatINR(customerSalesData[0].totalRevenue)})
+                        </span>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="relative max-w-xs w-full print:hidden">
+                    <Search size={14} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-text-muted" />
+                    <input
+                      type="text"
+                      value={customerSearch}
+                      onChange={(e) => setCustomerSearch(e.target.value)}
+                      placeholder="Search customer by name or phone..."
+                      className="w-full pl-8 pr-3 py-1.5 text-xs bg-surface border border-border rounded focus:outline-none focus:ring-1 focus:ring-accent"
+                    />
+                  </div>
+                </div>
+
+                <div className="overflow-x-auto">
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>#</TableHead>
+                        <TableHead>Customer Name</TableHead>
+                        <TableHead>Phone</TableHead>
+                        <TableHead className="text-right">Bills</TableHead>
+                        <TableHead className="text-right">Sale Orders</TableHead>
+                        <TableHead className="text-right">Boxes</TableHead>
+                        <TableHead className="text-right">Gross (₹)</TableHead>
+                        <TableHead className="text-right">Discount (₹)</TableHead>
+                        <TableHead className="text-right">Extra Charges (₹)</TableHead>
+                        <TableHead className="text-right">Net Sales (₹)</TableHead>
+                        <TableHead className="text-right">Avg Bill (₹)</TableHead>
+                        <TableHead className="text-right">Share (%)</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {searchedCustomerSalesData.length === 0 ? (
+                        <TableRow>
+                          <TableCell colSpan={12} className="text-center text-text-muted py-8">
+                            No customer sales records found for the selected period
+                          </TableCell>
+                        </TableRow>
+                      ) : (
+                        searchedCustomerSalesData.map((c, idx) => (
+                          <TableRow key={`${c.customerName}-${c.customerPhone}-${idx}`} className="hover:bg-background/80">
+                            <TableCell className="font-mono text-xs text-text-muted">{idx + 1}</TableCell>
+                            <TableCell className="font-bold text-text">
+                              <div className="flex items-center gap-1.5">
+                                <span>{c.customerName}</span>
+                                {idx === 0 && (
+                                  <span className="px-1.5 py-0.5 rounded text-[9px] font-black uppercase bg-accent/15 text-accent border border-accent/30">
+                                    #1 TOP
+                                  </span>
+                                )}
+                              </div>
+                            </TableCell>
+                            <TableCell className="text-xs font-mono text-text-muted">{c.customerPhone}</TableCell>
+                            <TableCell className="text-right tabular-nums">{c.billCount}</TableCell>
+                            <TableCell className="text-right tabular-nums">{c.soCount}</TableCell>
+                            <TableCell className="text-right tabular-nums">{formatNumber(c.boxesPurchased)}</TableCell>
+                            <TableCell className="text-right tabular-nums">{formatINR(c.subtotal)}</TableCell>
+                            <TableCell className="text-right tabular-nums text-success">
+                              {c.discount > 0 ? `- ${formatINR(c.discount)}` : '0.00'}
+                            </TableCell>
+                            <TableCell className="text-right tabular-nums text-amber-600 dark:text-amber-400">
+                              {c.extraCharges > 0 ? `+ ${formatINR(c.extraCharges)}` : '0.00'}
+                            </TableCell>
+                            <TableCell className="text-right tabular-nums font-bold text-accent">
+                              {formatINR(c.totalRevenue)}
+                            </TableCell>
+                            <TableCell className="text-right tabular-nums text-text-muted">
+                              {formatINR(c.avgBillValue)}
+                            </TableCell>
+                            <TableCell className="text-right tabular-nums font-semibold">
+                              {c.sharePct}%
+                            </TableCell>
+                          </TableRow>
+                        ))
+                      )}
+                    </TableBody>
+                  </Table>
+                </div>
+              </div>
+            )}
+
+            {/* TAB 2B: LOCATION-WISE (COMPANY) SALES REPORT */}
+            {activeTab === 'locations' && (
+              <div className="space-y-4">
+                {/* Highest Sales Location Spotlight Banner */}
+                {locationSalesData.length > 0 && (
+                  <div className="rounded-xl border-2 border-accent/40 bg-accent/5 p-4 flex flex-col md:flex-row md:items-center justify-between gap-4">
+                    <div className="flex items-start gap-3">
+                      <div className="p-2.5 rounded-xl bg-accent text-white shadow-sm shrink-0">
+                        <Trophy size={22} />
+                      </div>
+                      <div>
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded-full bg-accent text-white">
+                            HIGHEST SALES LOCATION
+                          </span>
+                          <span className="text-xs font-semibold text-text-muted">
+                            {formatDateDMY(fromDate)} to {formatDateDMY(toDate)}
+                          </span>
+                        </div>
+                        <h3 className="text-lg font-black text-text mt-1 flex items-center gap-2">
+                          <Building2 size={18} className="text-accent" />
+                          <span>{locationSalesData[0].companyName}</span>
+                          <span className="text-xs font-medium text-text-muted">
+                            ({locationSalesData[0].city}, {locationSalesData[0].state})
+                          </span>
+                        </h3>
+                        <p className="text-xs text-text-muted mt-0.5">
+                          Leading with <strong>{locationSalesData[0].sharePct}%</strong> of total company sales across{' '}
+                          <strong>{locationSalesData[0].billCount}</strong> bills and{' '}
+                          <strong>{formatNumber(locationSalesData[0].boxesSold)}</strong> boxes sold
+                          {locationSalesData[1] && locationSalesData[0].totalRevenue > locationSalesData[1].totalRevenue && (
+                            <>
+                              {' '}— ahead of <strong>{locationSalesData[1].companyName}</strong> by{' '}
+                              <strong className="text-accent">
+                                {formatINR(locationSalesData[0].totalRevenue - locationSalesData[1].totalRevenue)}
+                              </strong>
+                            </>
+                          )}
+                          .
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="text-left md:text-right shrink-0 bg-surface border border-border rounded-lg px-4 py-2.5">
+                      <span className="text-[10px] font-bold uppercase text-text-muted block">
+                        Top Location Revenue
+                      </span>
+                      <span className="text-xl font-black font-mono text-accent">
+                        {formatINR(locationSalesData[0].totalRevenue)}
+                      </span>
+                    </div>
+                  </div>
+                )}
+
+                {/* Visual Location Comparison Bars */}
+                {locationSalesData.length > 0 && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                    {locationSalesData.map((loc, idx) => (
+                      <div
+                        key={loc.companyId}
+                        className={`p-3 rounded-lg border space-y-2 ${
+                          idx === 0
+                            ? 'bg-accent/5 border-accent/50'
+                            : 'bg-background border-border'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5">
+                              <span className={`text-[10px] font-black px-1.5 py-0.5 rounded ${
+                                idx === 0 ? 'bg-accent text-white' : 'bg-surface border border-border text-text-muted'
+                              }`}>
+                                #{idx + 1}
+                              </span>
+                              <span className="font-bold text-xs text-text truncate">{loc.companyName}</span>
+                            </div>
+                            <span className="text-[11px] text-text-muted block mt-0.5">
+                              {loc.city}, {loc.state}
+                            </span>
+                          </div>
+                          <div className="text-right shrink-0">
+                            <span className="font-mono font-black text-sm text-accent block">
+                              {formatINR(loc.totalRevenue)}
+                            </span>
+                            <span className="text-[10px] font-bold text-text-muted">{loc.sharePct}% share</span>
+                          </div>
+                        </div>
+
+                        <div className="w-full h-2 bg-border/50 rounded-full overflow-hidden">
+                          <div
+                            className={`h-full rounded-full ${idx === 0 ? 'bg-accent' : 'bg-text-muted/60'}`}
+                            style={{ width: `${Math.min(100, loc.sharePct)}%` }}
+                          />
+                        </div>
+
+                        <div className="flex items-center justify-between text-[11px] text-text-muted pt-1 border-t border-border/40">
+                          <span>Bills: <strong className="text-text">{loc.billCount}</strong></span>
+                          <span>Orders: <strong className="text-text">{loc.soCount}</strong></span>
+                          <span>Boxes: <strong className="text-text">{formatNumber(loc.boxesSold)}</strong></span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {/* Detailed Location-Wise Table */}
+                <div className="overflow-x-auto">
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>Rank</TableHead>
+                        <TableHead>Company / Location</TableHead>
+                        <TableHead>City</TableHead>
+                        <TableHead className="text-right">Bills</TableHead>
+                        <TableHead className="text-right">Sale Orders</TableHead>
+                        <TableHead className="text-right">Boxes Sold</TableHead>
+                        <TableHead className="text-right">Gross (₹)</TableHead>
+                        <TableHead className="text-right">Discount (₹)</TableHead>
+                        <TableHead className="text-right">Extra Charges (₹)</TableHead>
+                        <TableHead className="text-right">Net Sales (₹)</TableHead>
+                        <TableHead className="text-right">Avg Bill (₹)</TableHead>
+                        <TableHead className="text-right">Share (%)</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {locationSalesData.length === 0 ? (
+                        <TableRow>
+                          <TableCell colSpan={12} className="text-center text-text-muted py-8">
+                            No company location sales records found for this period
+                          </TableCell>
+                        </TableRow>
+                      ) : (
+                        locationSalesData.map((loc, idx) => (
+                          <TableRow key={loc.companyId} className="hover:bg-background/80">
+                            <TableCell className="font-mono font-bold">
+                              {idx === 0 ? (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-accent text-white text-[10px] font-black">
+                                  #1 TOP
+                                </span>
+                              ) : (
+                                `#${idx + 1}`
+                              )}
+                            </TableCell>
+                            <TableCell className="font-bold text-text">{loc.companyName}</TableCell>
+                            <TableCell className="text-xs text-text-muted">{loc.city}</TableCell>
+                            <TableCell className="text-right tabular-nums">{loc.billCount}</TableCell>
+                            <TableCell className="text-right tabular-nums">{loc.soCount}</TableCell>
+                            <TableCell className="text-right tabular-nums">{formatNumber(loc.boxesSold)}</TableCell>
+                            <TableCell className="text-right tabular-nums">{formatINR(loc.subtotal)}</TableCell>
+                            <TableCell className="text-right tabular-nums text-success">
+                              {loc.discount > 0 ? `- ${formatINR(loc.discount)}` : '0.00'}
+                            </TableCell>
+                            <TableCell className="text-right tabular-nums text-amber-600 dark:text-amber-400">
+                              {loc.extraCharges > 0 ? `+ ${formatINR(loc.extraCharges)}` : '0.00'}
+                            </TableCell>
+                            <TableCell className="text-right tabular-nums font-bold text-accent">
+                              {formatINR(loc.totalRevenue)}
+                            </TableCell>
+                            <TableCell className="text-right tabular-nums text-text-muted">
+                              {formatINR(loc.avgBillValue)}
+                            </TableCell>
+                            <TableCell className="text-right tabular-nums font-bold">
+                              {loc.sharePct}%
+                            </TableCell>
+                          </TableRow>
+                        ))
+                      )}
+                    </TableBody>
+                  </Table>
+                </div>
               </div>
             )}
 
