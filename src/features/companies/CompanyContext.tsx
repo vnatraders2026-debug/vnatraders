@@ -127,6 +127,19 @@ export const CompanyProvider: React.FC<{ children: React.ReactNode }> = ({ child
     syncActiveCompanyWithUser();
   }, [user, loadCompanies]);
 
+  // Reload companies when Supabase sync completes
+  useEffect(() => {
+    const handleSync = () => {
+      loadCompanies();
+    };
+    window.addEventListener('companies-synced', handleSync);
+    window.addEventListener('supabase-data-refreshed', handleSync);
+    return () => {
+      window.removeEventListener('companies-synced', handleSync);
+      window.removeEventListener('supabase-data-refreshed', handleSync);
+    };
+  }, [loadCompanies]);
+
   // Create new company
   const createCompany = async (
     data: Omit<Company, 'id' | 'created_at' | 'updated_at'>

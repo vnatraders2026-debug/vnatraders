@@ -81,11 +81,15 @@ export const StockAlertBanner: React.FC = () => {
     };
 
     window.addEventListener('stock-changed', handleUpdate);
+    window.addEventListener('products-synced', handleUpdate);
+    window.addEventListener('sale-orders-synced', handleUpdate);
     window.addEventListener('supabase-data-refreshed', handleUpdate);
     window.addEventListener('bills-synced', handleUpdate);
 
     return () => {
       window.removeEventListener('stock-changed', handleUpdate);
+      window.removeEventListener('products-synced', handleUpdate);
+      window.removeEventListener('sale-orders-synced', handleUpdate);
       window.removeEventListener('supabase-data-refreshed', handleUpdate);
       window.removeEventListener('bills-synced', handleUpdate);
     };

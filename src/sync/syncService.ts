@@ -1,7 +1,8 @@
-import { db } from '@/db';
+import { db, DEFAULT_COMPANY_ID } from '@/db';
 import { supabase, isConfigured } from '@/lib/supabase';
 import {
   OutboxItem,
+  Company,
   Product,
   Brand,
   Category,
@@ -26,6 +27,7 @@ export type SyncStatusState = 'online' | 'offline' | 'syncing' | 'error';
 
 class SyncService {
   private isProcessing = false;
+  private activeSyncPromise: Promise<void> | null = null;
   private intervalTimer: number | null = null;
   private listeners = new Set<(status: { state: SyncStatusState; pendingCount: number; lastError?: string }) => void>();
   private currentStatus: { state: SyncStatusState; pendingCount: number; lastError?: string } = {
@@ -111,54 +113,64 @@ class SyncService {
   }
 
   /**
-   * Main sync trigger (push outbox + pull fresh products/bills)
+   * Main sync trigger (push outbox + pull fresh products/bills/orders/companies)
    */
   public async triggerSync(): Promise<void> {
-    if (this.isProcessing || !navigator.onLine) return;
-    this.isProcessing = true;
-    this.currentStatus.state = 'syncing';
-    this.notify();
+    if (!navigator.onLine) return;
+    if (this.activeSyncPromise) {
+      return this.activeSyncPromise;
+    }
+    if (this.isProcessing) return;
 
-    try {
-      if (isConfigured) {
-        let { data: { session } } = await supabase.auth.getSession();
-        if (!session) {
-          // Auto-authenticate with terminal credentials if session is not active
-          try {
-            let { data: authData } = await supabase.auth.signInWithPassword({
-              email: 'admin@vnatraders.com',
-              password: 'Admin@12345',
-            });
-            if (!authData?.session) {
-              const retry = await supabase.auth.signInWithPassword({
-                email: 'admin@vnacrackers.com',
+    this.activeSyncPromise = (async () => {
+      this.isProcessing = true;
+      this.currentStatus.state = 'syncing';
+      this.notify();
+
+      try {
+        if (isConfigured) {
+          let { data: { session } } = await supabase.auth.getSession();
+          if (!session) {
+            // Auto-authenticate with terminal credentials if session is not active
+            try {
+              let { data: authData } = await supabase.auth.signInWithPassword({
+                email: 'admin@vnatraders.com',
                 password: 'Admin@12345',
               });
-              authData = retry.data;
+              if (!authData?.session) {
+                const retry = await supabase.auth.signInWithPassword({
+                  email: 'admin@vnacrackers.com',
+                  password: 'Admin@12345',
+                });
+                authData = retry.data;
+              }
+              session = authData?.session || null;
+            } catch (loginErr) {
+              console.warn('Auto cloud authentication notice:', loginErr);
             }
-            session = authData?.session || null;
-          } catch (loginErr) {
-            console.warn('Auto cloud authentication notice:', loginErr);
           }
+
+          // Reconcile un-queued local Dexie records first so nothing is left behind
+          await this.reconcileLocalRecordsToOutbox();
+
+          await this.processOutbox();
+          await this.pullUpdates();
+        } else {
+          // In local demo mode with dummy credentials, simulate successful outbox processing
+          await this.simulateLocalOutboxSync();
         }
-
-        // Reconcile un-queued local Dexie records first so nothing is left behind
-        await this.reconcileLocalRecordsToOutbox();
-
-        await this.processOutbox();
-        await this.pullUpdates();
-      } else {
-        // In local demo mode with dummy credentials, simulate successful outbox processing
-        await this.simulateLocalOutboxSync();
+        this.currentStatus.lastError = undefined;
+      } catch (err: any) {
+        console.warn('Sync cycle encounter:', err?.message || err);
+        this.currentStatus.lastError = err?.message || 'Sync failed';
+      } finally {
+        this.isProcessing = false;
+        this.activeSyncPromise = null;
+        await this.updatePendingCount();
       }
-      this.currentStatus.lastError = undefined;
-    } catch (err: any) {
-      console.warn('Sync cycle encounter:', err?.message || err);
-      this.currentStatus.lastError = err?.message || 'Sync failed';
-    } finally {
-      this.isProcessing = false;
-      await this.updatePendingCount();
-    }
+    })();
+
+    return this.activeSyncPromise;
   }
 
   /**
@@ -222,9 +234,11 @@ class SyncService {
       }
 
       // Explicitly construct clean payload matching Supabase public.bills columns
+      const isUuid = (v?: string) => Boolean(v && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v));
       const cleanBillData: Record<string, any> = {
         id: rawBill.id,
         bill_no: rawBill.bill_no,
+        company_id: isUuid(rawBill.company_id) ? rawBill.company_id : DEFAULT_COMPANY_ID,
         customer_name: rawBill.customer_name || null,
         customer_phone: rawBill.customer_phone || null,
         subtotal: rawBill.subtotal,
@@ -293,7 +307,7 @@ class SyncService {
       const { error } = await supabase.from('bill_items').upsert(sanitized, { onConflict: 'id' });
       if (error) throw new Error(`Bill item sync error: ${error.message}`);
     } else if (item.entity === 'products') {
-      const { id, code, name, brand, category, unit, price, wholesale_price, stock, is_active } = item.payload;
+      const { id, code, name, brand, category, unit, price, wholesale_price, stock, min_stock, company_id, is_active } = item.payload;
       const cleanProd: Record<string, any> = {
         code: (code || '').toUpperCase().trim(),
         name: (name || '').trim(),
@@ -303,6 +317,8 @@ class SyncService {
         price: Math.max(0, Number(price) || 0),
         wholesale_price: Math.max(0, Number(wholesale_price) || 0),
         stock: Math.max(0, Number(stock) || 0),
+        min_stock: Math.max(0, Number(min_stock) || 20),
+        company_id: (company_id && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(company_id)) ? company_id : DEFAULT_COMPANY_ID,
         is_active: is_active ?? true,
         updated_at: new Date().toISOString(),
       };
@@ -377,6 +393,7 @@ class SyncService {
         } else {
           const cleanClient: Record<string, any> = {
             id: cl.id,
+            company_id: (cl.company_id && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(cl.company_id)) ? cl.company_id : DEFAULT_COMPANY_ID,
             name: (cl.name || '').trim(),
             company_name: cl.company_name?.trim() || null,
             type: cl.type || 'customer',
@@ -412,6 +429,7 @@ class SyncService {
         } else {
           const cleanQuote: Record<string, any> = {
             id: q.id,
+            company_id: (q.company_id && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(q.company_id)) ? q.company_id : DEFAULT_COMPANY_ID,
             quotation_no: q.quotation_no,
             client_id: (q.client_id && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(q.client_id)) ? q.client_id : null,
             customer_name: (q.customer_name || '').trim(),
@@ -507,6 +525,7 @@ class SyncService {
         } else {
           const cleanSo: Record<string, any> = {
             id: so.id,
+            company_id: (so.company_id && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(so.company_id)) ? so.company_id : DEFAULT_COMPANY_ID,
             so_no: so.so_no,
             client_id: (so.client_id && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(so.client_id)) ? so.client_id : null,
             customer_name: (so.customer_name || '').trim(),
@@ -598,6 +617,7 @@ class SyncService {
         } else {
           const cleanPo: Record<string, any> = {
             id: po.id,
+            company_id: (po.company_id && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(po.company_id)) ? po.company_id : DEFAULT_COMPANY_ID,
             po_no: po.po_no,
             supplier_id: (po.supplier_id && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(po.supplier_id)) ? po.supplier_id : null,
             supplier_name: (po.supplier_name || '').trim(),
@@ -676,6 +696,7 @@ class SyncService {
         } else {
           const cleanInv: Record<string, any> = {
             id: inv.id,
+            company_id: (inv.company_id && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(inv.company_id)) ? inv.company_id : DEFAULT_COMPANY_ID,
             invoice_no: inv.invoice_no,
             so_id: (inv.so_id && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(inv.so_id)) ? inv.so_id : null,
             client_id: (inv.client_id && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(inv.client_id)) ? inv.client_id : null,
@@ -767,6 +788,7 @@ class SyncService {
       try {
         const cleanMv: Record<string, any> = {
           id: (mv.id && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(mv.id)) ? mv.id : generateUUID(),
+          company_id: (mv.company_id && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(mv.company_id)) ? mv.company_id : DEFAULT_COMPANY_ID,
           product_id: (mv.product_id && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(mv.product_id)) ? mv.product_id : null,
           product_code: mv.product_code || null,
           product_name: (mv.product_name || '').trim(),
@@ -795,6 +817,7 @@ class SyncService {
         } else {
           const cleanTransport: Record<string, any> = {
             id: t.id,
+            company_id: (t.company_id && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(t.company_id)) ? t.company_id : DEFAULT_COMPANY_ID,
             lr_no: (t.lr_no || '').trim(),
             transport_name: (t.transport_name || 'VRL Logistics').trim(),
             vehicle_no: t.vehicle_no?.trim()?.toUpperCase() || null,
@@ -836,6 +859,43 @@ class SyncService {
         console.warn('Transport entry sync notice:', err?.message);
         throw err;
       }
+    } else if (item.entity === 'companies') {
+      const comp = item.payload;
+      try {
+        if (item.op === 'delete') {
+          const { error: delErr } = await supabase.from('companies').delete().eq('id', comp.id);
+          if (delErr) console.warn('Company delete notice:', delErr.message);
+        } else {
+          const cleanCompany: Record<string, any> = {
+            id: comp.id,
+            name: (comp.name || '').trim(),
+            trade_name: comp.trade_name?.trim() || null,
+            gstin: comp.gstin?.trim()?.toUpperCase() || null,
+            phone: comp.phone?.trim() || null,
+            email: comp.email?.trim() || null,
+            address: comp.address?.trim() || null,
+            city: comp.city?.trim() || 'Hosur',
+            state: comp.state?.trim() || 'Tamil Nadu',
+            state_code: comp.state_code?.trim() || '33',
+            pincode: comp.pincode?.trim() || '635109',
+            bank_name: comp.bank_name?.trim() || null,
+            bank_account_no: comp.bank_account_no?.trim() || null,
+            bank_ifsc: comp.bank_ifsc?.trim()?.toUpperCase() || null,
+            bank_branch: comp.bank_branch?.trim() || null,
+            upi_id: comp.upi_id?.trim() || null,
+            receipt_footer: comp.receipt_footer?.trim() || null,
+            is_default: Boolean(comp.is_default),
+            is_active: comp.is_active ?? true,
+            created_at: comp.created_at || new Date().toISOString(),
+            updated_at: comp.updated_at || new Date().toISOString(),
+          };
+          const { error: compErr } = await supabase.from('companies').upsert(cleanCompany, { onConflict: 'id' });
+          if (compErr) throw new Error(`Company sync error: ${compErr.message}`);
+        }
+      } catch (err: any) {
+        console.warn('Company sync notice:', err?.message);
+        throw err;
+      }
     }
   }
 
@@ -862,6 +922,23 @@ class SyncService {
   public async pullUpdates(): Promise<void> {
     if (!isConfigured || !navigator.onLine) return;
 
+    // 0. Pull Companies from Cloud
+    try {
+      const { data: serverCompanies, error: compErr } = await supabase
+        .from('companies')
+        .select('*')
+        .order('created_at', { ascending: true });
+
+      if (!compErr && serverCompanies && serverCompanies.length > 0) {
+        await db.companies.bulkPut(serverCompanies as Company[]);
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('companies-synced'));
+        }
+      }
+    } catch (compErr) {
+      console.warn('Companies background sync notice:', compErr);
+    }
+
     // 1. Pull Products
     const prodMeta = await db.sync_meta.get('products');
     let prodQuery = supabase.from('products').select('*');
@@ -879,6 +956,11 @@ class SyncService {
 
       const latestProdDate = serverProducts.reduce((max, p) => (p.updated_at > max ? p.updated_at : max), prodMeta?.last_synced_at || new Date().toISOString());
       await db.sync_meta.put({ table_name: 'products', last_synced_at: latestProdDate });
+
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('products-synced'));
+        window.dispatchEvent(new CustomEvent('stock-changed'));
+      }
     }
 
     // 2. Pull Bills from Cloud (safely merge into local IndexedDB without deleting local bills)
@@ -1197,6 +1279,10 @@ class SyncService {
     } catch (transErr) {
       console.warn('Transport entries background sync notice:', transErr);
     }
+
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('supabase-data-refreshed'));
+    }
   }
 
   /**
@@ -1428,7 +1514,7 @@ class SyncService {
         window.dispatchEvent(new CustomEvent('bills-synced'));
       }
 
-      // 6. Fetch profiles from Supabase
+      // 6. Fetch profiles & companies & sale orders from Supabase
       try {
         const { data: profiles } = await supabase.from('profiles').select('*');
         if (profiles && profiles.length > 0) {
@@ -1436,6 +1522,51 @@ class SyncService {
         }
       } catch (pErr) {
         console.warn('Profiles fresh pull warning:', pErr);
+      }
+
+      try {
+        const { data: serverCompanies } = await supabase.from('companies').select('*');
+        if (serverCompanies && serverCompanies.length > 0) {
+          await db.companies.bulkPut(serverCompanies as Company[]);
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(new CustomEvent('companies-synced'));
+          }
+        }
+      } catch (cErr) {
+        console.warn('Companies fresh pull warning:', cErr);
+      }
+
+      try {
+        const { data: serverSos } = await supabase
+          .from('sale_orders')
+          .select('*')
+          .order('created_at', { ascending: false })
+          .limit(500);
+
+        if (serverSos && serverSos.length > 0) {
+          await db.sale_orders.bulkPut(serverSos as SaleOrder[]);
+          const soIds = serverSos.map((so: any) => so.id);
+          const CHUNK = 30;
+          const allSoItems: SaleOrderItem[] = [];
+          for (let i = 0; i < soIds.length; i += CHUNK) {
+            const chunk = soIds.slice(i, i + CHUNK);
+            const { data: soItems } = await supabase
+              .from('sale_order_items')
+              .select('*')
+              .in('so_id', chunk);
+            if (soItems && soItems.length > 0) {
+              allSoItems.push(...(soItems as SaleOrderItem[]));
+            }
+          }
+          if (allSoItems.length > 0) {
+            await db.sale_order_items.bulkPut(allSoItems);
+          }
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(new CustomEvent('sale-orders-synced'));
+          }
+        }
+      } catch (soErr) {
+        console.warn('Sale orders fresh pull warning:', soErr);
       }
 
       // Dispatch global window event so UI screens can immediately re-render with fresh data

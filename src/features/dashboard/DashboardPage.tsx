@@ -121,15 +121,23 @@ export const DashboardPage: React.FC = () => {
   const [isTargetModalOpen, setIsTargetModalOpen] = useState(false);
   const [newTargetAmount, setNewTargetAmount] = useState('500000');
 
-  // Auto-refresh when bills or sync events fire
+  // Auto-refresh when bills, sale orders, products, companies or sync events fire
   useEffect(() => {
     const handleSync = () => {
       queryClient.invalidateQueries({ queryKey: ['vna_dashboard_analytics'] });
     };
     window.addEventListener('bills-synced', handleSync);
+    window.addEventListener('sale-orders-synced', handleSync);
+    window.addEventListener('products-synced', handleSync);
+    window.addEventListener('stock-changed', handleSync);
+    window.addEventListener('companies-synced', handleSync);
     window.addEventListener('supabase-data-refreshed', handleSync);
     return () => {
       window.removeEventListener('bills-synced', handleSync);
+      window.removeEventListener('sale-orders-synced', handleSync);
+      window.removeEventListener('products-synced', handleSync);
+      window.removeEventListener('stock-changed', handleSync);
+      window.removeEventListener('companies-synced', handleSync);
       window.removeEventListener('supabase-data-refreshed', handleSync);
     };
   }, [queryClient]);
@@ -141,7 +149,10 @@ export const DashboardPage: React.FC = () => {
       await initLocalDatabase();
       await restoreMissingBills();
       if (typeof navigator !== 'undefined' && navigator.onLine) {
-        syncService.triggerSync().catch(() => {});
+        await Promise.race([
+          syncService.triggerSync().catch(() => {}),
+          new Promise((resolve) => setTimeout(resolve, 6000)),
+        ]);
       }
 
       const [

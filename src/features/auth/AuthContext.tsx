@@ -39,6 +39,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 role: profile.role,
                 is_active: profile.is_active,
                 email: session.user.email || profile.email,
+                company_id: profile.company_id || undefined,
+                company_name: profile.company_name || undefined,
               };
               setUser(fullProfile);
               localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(fullProfile));
@@ -113,6 +115,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
               role: profile.role,
               is_active: profile.is_active,
               email: session.user.email,
+              company_id: profile.company_id || undefined,
+              company_name: profile.company_name || undefined,
             };
             setUser(p);
             localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(p));
@@ -212,6 +216,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         role: profile.role,
         is_active: profile.is_active,
         email: authData.user.email,
+        company_id: profile.company_id || undefined,
+        company_name: profile.company_name || undefined,
       };
 
       setUser(activeProfile);
